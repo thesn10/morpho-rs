@@ -28,7 +28,7 @@
 //! The `rate_at_target` itself adapts over time:
 //! - **Above target utilization**: `rate_at_target` increases (encourages more supply)
 //! - **Below target utilization**: `rate_at_target` decreases (encourages more borrowing)
-//! - **Adaptation speed**: 50% per year (e.g., if above target for a full year, rate doubles)
+//! - **Adaptation speed**: 50 per year (`50 ether / 365 days`, matching Morpho's `ConstantsLib.ADJUSTMENT_SPEED`)
 //!
 //! # Constants
 //!
@@ -37,7 +37,7 @@
 //! | `TARGET_UTILIZATION` | 90% | Optimal utilization rate |
 //! | `CURVE_STEEPNESS` | 4.0 | Rate multiplier at 100% utilization |
 //! | `INITIAL_RATE_AT_TARGET` | ~4% APY | Starting rate for new markets |
-//! | `ADJUSTMENT_SPEED` | 50%/year | How fast rate_at_target adapts |
+//! | `ADJUSTMENT_SPEED` | 50/year | How fast rate_at_target adapts |
 //! | `MIN_RATE_AT_TARGET` | 0.1% APY | Minimum rate at target |
 //! | `MAX_RATE_AT_TARGET` | 200% APY | Maximum rate at target |
 //!
@@ -71,10 +71,10 @@ pub const TARGET_UTILIZATION: U256 = U256::from_limbs([900_000_000_000_000_000, 
 /// Divided by SECONDS_PER_YEAR (31536000)
 pub const INITIAL_RATE_AT_TARGET: U256 = U256::from_limbs([1_268_391_679, 0, 0, 0]);
 
-/// Adjustment speed (50% per year / seconds_per_year)
-/// 50% = 0.5 WAD = 500_000_000_000_000_000
+/// Adjustment speed (`50 ether / 365 days` in Morpho's `ConstantsLib.sol`)
+/// 50 WAD = 50_000_000_000_000_000_000
 /// Divided by SECONDS_PER_YEAR (31536000)
-pub const ADJUSTMENT_SPEED: U256 = U256::from_limbs([15_854_895_991, 0, 0, 0]);
+pub const ADJUSTMENT_SPEED: U256 = U256::from_limbs([1_585_489_599_188, 0, 0, 0]);
 
 /// Minimum rate at target (0.1% APY / seconds_per_year)
 pub const MIN_RATE_AT_TARGET: U256 = U256::from_limbs([31_709_791, 0, 0, 0]);
@@ -638,5 +638,19 @@ mod tests {
 
         // Should be clamped to MIN_RATE_AT_TARGET
         assert!(result_low.end_rate_at_target >= MIN_RATE_AT_TARGET);
+    }
+
+    #[test]
+    fn test_adjustment_speed_matches_onchain_adaptive_curve_irm() {
+        // Matches Morpho Blue ConstantsLib.ADJUSTMENT_SPEED = 50 ether / 365 days
+        assert_eq!(
+            ADJUSTMENT_SPEED,
+            (U256::from(50) * WAD) / U256::from(365 * 86_400u64)
+        );
+
+        // Verified against Ethereum mainnet AdaptiveCurveIRM at block 25666956
+        let utilization = w_div_down(U256::from(15_160_428_451u64), U256::from(19_090_107_030u64));
+        let result = get_borrow_rate(utilization, U256::from(4_092_102_293u64), 2_532);
+        assert_eq!(result.end_rate_at_target, U256::from(4_090_170_702u64));
     }
 }
