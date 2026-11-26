@@ -332,6 +332,10 @@ impl Market {
     /// assert!(accrued.total_borrow_assets > market.total_borrow_assets);
     /// ```
     pub fn accrue_interest(&self, timestamp: u64) -> Result<Market, SimError> {
+        if timestamp == self.last_update {
+            return Ok(self.clone());
+        }
+
         let rates = self.get_accrual_borrow_rates(timestamp)?;
 
         let AccruedInterest { interest, fee_shares } = get_accrued_interest(

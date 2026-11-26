@@ -4,8 +4,16 @@ use std::fmt::Debug;
 use std::path::Path;
 
 use alloy_primitives::{FixedBytes, U256};
+use morpho_rs_sim::irm::{
+    get_borrow_rate, w_exp, ADJUSTMENT_SPEED, CURVE_STEEPNESS, INITIAL_RATE_AT_TARGET, LN_2_INT,
+    LN_WEI_INT, MAX_RATE_AT_TARGET, MIN_RATE_AT_TARGET, TARGET_UTILIZATION, WEXP_UPPER_BOUND,
+    WEXP_UPPER_VALUE,
+};
+use morpho_rs_sim::math::{VIRTUAL_ASSETS, VIRTUAL_SHARES};
 use morpho_rs_sim::{
     get_liquidation_incentive_factor, BorrowPosition, LiquidationResult, Market, SimError,
+    LIQUIDATION_CURSOR, MAX_LIQUIDATION_INCENTIVE_FACTOR, ORACLE_PRICE_SCALE, SECONDS_PER_YEAR,
+    WAD,
 };
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -271,6 +279,185 @@ fn liquidate_matches_blue_sdk_port_of_morpho() {
         })
         .collect();
     assert_no_mismatches("liquidate", mismatches);
+}
+
+#[derive(Debug, Deserialize)]
+struct ConstantsFile {
+    constants: ConstantsVector,
+}
+
+#[derive(Debug, Deserialize)]
+struct ConstantsVector {
+    wad: U256,
+    seconds_per_year: String,
+    virtual_shares: U256,
+    virtual_assets: U256,
+    liquidation_cursor: U256,
+    max_liquidation_incentive_factor: U256,
+    oracle_price_scale: U256,
+    curve_steepness: U256,
+    target_utilization: U256,
+    initial_rate_at_target: U256,
+    adjustment_speed: U256,
+    min_rate_at_target: U256,
+    max_rate_at_target: U256,
+    ln_2_int: String,
+    ln_wei_int: String,
+    wexp_upper_bound: String,
+    wexp_upper_value: U256,
+}
+
+#[derive(Debug, Deserialize)]
+struct IrmAccrueCase {
+    wexp_in: String,
+    wexp_out: U256,
+    utilization: U256,
+    rate_at_target: U256,
+    elapsed: String,
+    avg_borrow_rate: U256,
+    end_borrow_rate: U256,
+    end_rate_at_target: U256,
+    total_supply_assets: U256,
+    total_borrow_assets: U256,
+    total_supply_shares: U256,
+    total_borrow_shares: U256,
+    last_update: String,
+    fee: U256,
+    accrued_total_supply_assets: U256,
+    accrued_total_borrow_assets: U256,
+    accrued_total_supply_shares: U256,
+    accrued_rate_at_target: U256,
+}
+
+#[test]
+fn constants_match_blue_sdk() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/constants.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let c = serde_json::from_str::<ConstantsFile>(&text)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .constants;
+
+    assert_eq!(WAD, c.wad, "WAD");
+    assert_eq!(
+        SECONDS_PER_YEAR,
+        c.seconds_per_year.parse::<u64>().unwrap(),
+        "SECONDS_PER_YEAR"
+    );
+    assert_eq!(VIRTUAL_SHARES, c.virtual_shares, "VIRTUAL_SHARES");
+    assert_eq!(VIRTUAL_ASSETS, c.virtual_assets, "VIRTUAL_ASSETS");
+    assert_eq!(
+        LIQUIDATION_CURSOR, c.liquidation_cursor,
+        "LIQUIDATION_CURSOR"
+    );
+    assert_eq!(
+        MAX_LIQUIDATION_INCENTIVE_FACTOR, c.max_liquidation_incentive_factor,
+        "MAX_LIQUIDATION_INCENTIVE_FACTOR"
+    );
+    assert_eq!(
+        ORACLE_PRICE_SCALE, c.oracle_price_scale,
+        "ORACLE_PRICE_SCALE"
+    );
+    assert_eq!(CURVE_STEEPNESS, c.curve_steepness, "CURVE_STEEPNESS");
+    assert_eq!(
+        TARGET_UTILIZATION, c.target_utilization,
+        "TARGET_UTILIZATION"
+    );
+    assert_eq!(
+        INITIAL_RATE_AT_TARGET, c.initial_rate_at_target,
+        "INITIAL_RATE_AT_TARGET"
+    );
+    assert_eq!(ADJUSTMENT_SPEED, c.adjustment_speed, "ADJUSTMENT_SPEED");
+    assert_eq!(
+        MIN_RATE_AT_TARGET, c.min_rate_at_target,
+        "MIN_RATE_AT_TARGET"
+    );
+    assert_eq!(
+        MAX_RATE_AT_TARGET, c.max_rate_at_target,
+        "MAX_RATE_AT_TARGET"
+    );
+    assert_eq!(LN_2_INT, c.ln_2_int.parse::<i128>().unwrap(), "LN_2_INT");
+    assert_eq!(
+        LN_WEI_INT,
+        c.ln_wei_int.parse::<i128>().unwrap(),
+        "LN_WEI_INT"
+    );
+    assert_eq!(
+        WEXP_UPPER_BOUND,
+        c.wexp_upper_bound.parse::<i128>().unwrap(),
+        "WEXP_UPPER_BOUND"
+    );
+    assert_eq!(WEXP_UPPER_VALUE, c.wexp_upper_value, "WEXP_UPPER_VALUE");
+}
+
+#[test]
+fn irm_and_accrue_interest_match_blue_sdk() {
+    let cases = load::<IrmAccrueCase>("irm_accrue.json");
+    assert_eq!(cases.len(), 10_000);
+    let mismatches = cases
+        .iter()
+        .enumerate()
+        .flat_map(|(index, case)| {
+            let wexp_in: i128 = case.wexp_in.parse().unwrap();
+            let elapsed: u64 = case.elapsed.parse().unwrap();
+            let last_update: u64 = case.last_update.parse().unwrap();
+
+            let rates = get_borrow_rate(case.utilization, case.rate_at_target, elapsed);
+            let market = Market::new(
+                FixedBytes::ZERO,
+                case.total_supply_assets,
+                case.total_borrow_assets,
+                case.total_supply_shares,
+                case.total_borrow_shares,
+                last_update,
+                case.fee,
+                Some(case.rate_at_target),
+            );
+            let accrued = market.accrue_interest(last_update + elapsed).unwrap();
+
+            [
+                mismatch("w_exp", case.wexp_out, w_exp(wexp_in)),
+                mismatch(
+                    "avg_borrow_rate",
+                    case.avg_borrow_rate,
+                    rates.avg_borrow_rate,
+                ),
+                mismatch(
+                    "end_borrow_rate",
+                    case.end_borrow_rate,
+                    rates.end_borrow_rate,
+                ),
+                mismatch(
+                    "end_rate_at_target",
+                    case.end_rate_at_target,
+                    rates.end_rate_at_target,
+                ),
+                mismatch(
+                    "accrued_total_supply_assets",
+                    case.accrued_total_supply_assets,
+                    accrued.total_supply_assets,
+                ),
+                mismatch(
+                    "accrued_total_borrow_assets",
+                    case.accrued_total_borrow_assets,
+                    accrued.total_borrow_assets,
+                ),
+                mismatch(
+                    "accrued_total_supply_shares",
+                    case.accrued_total_supply_shares,
+                    accrued.total_supply_shares,
+                ),
+                mismatch(
+                    "accrued_rate_at_target",
+                    Some(case.accrued_rate_at_target),
+                    accrued.rate_at_target,
+                ),
+            ]
+            .into_iter()
+            .flatten()
+            .map(move |message| format!("case {index}: {message}"))
+        })
+        .collect();
+    assert_no_mismatches("irm_accrue", mismatches);
 }
 
 #[test]

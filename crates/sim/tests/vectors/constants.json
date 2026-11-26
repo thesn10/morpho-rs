@@ -1,0 +1,22 @@
+{
+  "source": "@morpho-org/blue-sdk 8.3.0",
+  "constants": {
+    "wad": "1000000000000000000",
+    "seconds_per_year": "31536000",
+    "virtual_shares": "1000000",
+    "virtual_assets": "1",
+    "liquidation_cursor": "300000000000000000",
+    "max_liquidation_incentive_factor": "1150000000000000000",
+    "oracle_price_scale": "1000000000000000000000000000000000000",
+    "curve_steepness": "4000000000000000000",
+    "target_utilization": "900000000000000000",
+    "initial_rate_at_target": "1268391679",
+    "adjustment_speed": "1585489599188",
+    "min_rate_at_target": "31709791",
+    "max_rate_at_target": "63419583967",
+    "ln_2_int": "693147180559945309",
+    "ln_wei_int": "-41446531673892822312",
+    "wexp_upper_bound": "93859467695000404319",
+    "wexp_upper_value": "57716089161558943949701069502944508345128422502756744429568"
+  }
+}

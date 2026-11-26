@@ -93,12 +93,7 @@ pub const WEXP_UPPER_BOUND: i128 = 93_859_467_695_000_404_319;
 
 /// Value of wExp at upper bound
 /// 57716089161558943949701069502944508345128422502756744429568 in little-endian u64 limbs
-pub const WEXP_UPPER_VALUE: U256 = U256::from_limbs([
-    0x3216C1AD5D72C200,  // Low 64 bits
-    0x09BA5D32E9C0DE49,
-    0x80,
-    0,
-]);
+pub const WEXP_UPPER_VALUE: U256 = U256::from_limbs([0, 0, 0x31d8_1650_c7d8_8b80, 0x9]);
 
 /// Result of borrow rate calculation
 #[derive(Debug, Clone)]

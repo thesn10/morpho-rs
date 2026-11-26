@@ -1,7 +1,16 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MarketUtils, MathLib, ORACLE_PRICE_SCALE, SharesMath } from "@morpho-org/blue-sdk";
+import {
+  AdaptiveCurveIrmLib,
+  LIQUIDATION_CURSOR,
+  MAX_LIQUIDATION_INCENTIVE_FACTOR,
+  MarketUtils,
+  MathLib,
+  ORACLE_PRICE_SCALE,
+  SECONDS_PER_YEAR,
+  SharesMath,
+} from "@morpho-org/blue-sdk";
 
 const CASES = 10_000;
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "../../crates/sim/tests/vectors");
@@ -248,6 +257,122 @@ const valid = (generate) => () => {
 const mathCase = valid(rawMathCase);
 const liquidateCase = valid(rawLiquidateCase);
 
+const constantsVector = () => ({
+  source: "@morpho-org/blue-sdk 8.3.0",
+  constants: {
+    wad: json(MathLib.WAD),
+    seconds_per_year: json(SECONDS_PER_YEAR),
+    virtual_shares: json(SharesMath.VIRTUAL_SHARES),
+    virtual_assets: json(SharesMath.VIRTUAL_ASSETS),
+    liquidation_cursor: json(LIQUIDATION_CURSOR),
+    max_liquidation_incentive_factor: json(MAX_LIQUIDATION_INCENTIVE_FACTOR),
+    oracle_price_scale: json(ORACLE_PRICE_SCALE),
+    curve_steepness: json(AdaptiveCurveIrmLib.CURVE_STEEPNESS),
+    target_utilization: json(AdaptiveCurveIrmLib.TARGET_UTILIZATION),
+    initial_rate_at_target: json(AdaptiveCurveIrmLib.INITIAL_RATE_AT_TARGET),
+    adjustment_speed: json(AdaptiveCurveIrmLib.ADJUSTMENT_SPEED),
+    min_rate_at_target: json(AdaptiveCurveIrmLib.MIN_RATE_AT_TARGET),
+    max_rate_at_target: json(AdaptiveCurveIrmLib.MAX_RATE_AT_TARGET),
+    ln_2_int: json(AdaptiveCurveIrmLib.LN_2_INT),
+    ln_wei_int: json(AdaptiveCurveIrmLib.LN_WEI_INT),
+    wexp_upper_bound: json(AdaptiveCurveIrmLib.WEXP_UPPER_BOUND),
+    wexp_upper_value: json(AdaptiveCurveIrmLib.WEXP_UPPER_VALUE),
+  },
+});
+
+const randomRateAtTarget = () => {
+  if (chance(0.08)) return 0n;
+  if (chance(0.08)) return AdaptiveCurveIrmLib.MIN_RATE_AT_TARGET;
+  if (chance(0.08)) return AdaptiveCurveIrmLib.INITIAL_RATE_AT_TARGET;
+  if (chance(0.08)) return AdaptiveCurveIrmLib.MAX_RATE_AT_TARGET;
+  const span = AdaptiveCurveIrmLib.MAX_RATE_AT_TARGET - AdaptiveCurveIrmLib.MIN_RATE_AT_TARGET + 1n;
+  return AdaptiveCurveIrmLib.MIN_RATE_AT_TARGET + below(span);
+};
+
+const randomElapsed = () => {
+  if (chance(0.05)) return 0n;
+  if (chance(0.15)) return pick([1n, 2n, 12n, 60n, 3600n, 86400n, SECONDS_PER_YEAR]);
+  return below(5n * SECONDS_PER_YEAR + 1n);
+};
+
+const randomFee = () => {
+  if (chance(0.3)) return 0n;
+  if (chance(0.4)) return pick([5n, 10n, 15n, 25n].map((pct) => pct * 10n ** 16n));
+  return below(25n * 10n ** 16n + 1n);
+};
+
+const randomWexpInput = () => {
+  const edge = [
+    0n,
+    1n,
+    -1n,
+    AdaptiveCurveIrmLib.LN_WEI_INT - 1n,
+    AdaptiveCurveIrmLib.LN_WEI_INT,
+    AdaptiveCurveIrmLib.LN_WEI_INT + 1n,
+    AdaptiveCurveIrmLib.WEXP_UPPER_BOUND - 1n,
+    AdaptiveCurveIrmLib.WEXP_UPPER_BOUND,
+    AdaptiveCurveIrmLib.WEXP_UPPER_BOUND + 1n,
+  ];
+  if (chance(0.1)) return pick(edge);
+  const mag = below(AdaptiveCurveIrmLib.WEXP_UPPER_BOUND + 10n ** 18n);
+  return chance(0.5) ? -mag : mag;
+};
+
+const rawIrmAccrueCase = () => {
+  const totalBorrowAssets = chance(0.05) ? 0n : logUniform(96);
+  const totalSupplyAssets =
+    totalBorrowAssets === 0n
+      ? chance(0.3)
+        ? 0n
+        : logUniform(96)
+      : totalBorrowAssets + (chance(0.15) ? 0n : logUniform(96));
+  const totalSupplyShares =
+    totalSupplyAssets === 0n ? 0n : clamp128(totalSupplyAssets * 10n ** 6n);
+  const totalBorrowShares =
+    totalBorrowAssets === 0n ? 0n : clamp128(totalBorrowAssets * 10n ** 6n);
+  const lastUpdate = 1_700_000_000n + below(100_000_000n);
+  const elapsed = randomElapsed();
+  const fee = randomFee();
+  const rateAtTarget = randomRateAtTarget();
+
+  const utilization =
+    totalSupplyAssets === 0n ? 0n : MathLib.wDivDown(totalBorrowAssets, totalSupplyAssets);
+  const rates = AdaptiveCurveIrmLib.getBorrowRate(utilization, rateAtTarget, elapsed);
+  const { interest, feeShares } =
+    elapsed === 0n
+      ? { interest: 0n, feeShares: 0n }
+      : MarketUtils.getAccruedInterest(
+          rates.avgBorrowRate,
+          { totalSupplyAssets, totalBorrowAssets, totalSupplyShares, fee },
+          elapsed,
+        );
+
+  const wexpIn = randomWexpInput();
+  const wexpOut = AdaptiveCurveIrmLib.wExp(wexpIn);
+
+  return {
+    wexp_in: json(wexpIn),
+    wexp_out: json(wexpOut),
+    utilization: json(utilization),
+    rate_at_target: json(rateAtTarget),
+    elapsed: json(elapsed),
+    avg_borrow_rate: json(rates.avgBorrowRate),
+    end_borrow_rate: json(rates.endBorrowRate),
+    end_rate_at_target: json(rates.endRateAtTarget),
+    total_supply_assets: json(totalSupplyAssets),
+    total_borrow_assets: json(totalBorrowAssets),
+    total_supply_shares: json(totalSupplyShares),
+    total_borrow_shares: json(totalBorrowShares),
+    last_update: json(lastUpdate),
+    fee: json(fee),
+    accrued_total_supply_assets: json(totalSupplyAssets + interest),
+    accrued_total_borrow_assets: json(totalBorrowAssets + interest),
+    accrued_total_supply_shares: json(totalSupplyShares + feeShares),
+    accrued_rate_at_target: json(elapsed === 0n ? rateAtTarget : rates.endRateAtTarget),
+  };
+};
+const irmAccrueCase = valid(rawIrmAccrueCase);
+
 const write = (name, cases) => {
   const body = `{"source":"@morpho-org/blue-sdk 8.3.0","cases":[\n${cases.map((c) => JSON.stringify(c)).join(",\n")}\n]}\n`;
   writeFileSync(join(OUT, name), body);
@@ -257,3 +382,6 @@ const write = (name, cases) => {
 mkdirSync(OUT, { recursive: true });
 write("market_math.json", Array.from({ length: CASES }, mathCase));
 write("liquidate.json", Array.from({ length: CASES }, liquidateCase));
+writeFileSync(join(OUT, "constants.json"), `${JSON.stringify(constantsVector(), null, 2)}\n`);
+console.log("constants.json: written");
+write("irm_accrue.json", Array.from({ length: CASES }, irmAccrueCase));
